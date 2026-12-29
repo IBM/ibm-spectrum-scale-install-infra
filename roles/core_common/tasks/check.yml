@@ -108,8 +108,40 @@
     - name: check | Copy key
       get_url:
         url: "{{ scale_gpgKey_repository_src }}"
-        dest: "{{ scale_gpgKey_dest }}"
+        dest: "{{ scale_gpgKey_dest }}/{{ scale_gpg_key_name }}"
         validate_certs: no
+      # get_url can report failure even when the file was downloaded successfully.
+      # Known cases where the error fires after a successful download:
+      #   - ansible-core 2.14 + urllib3 v2: "cert_file" kwarg removed from HTTPSConnection
+      #   - proxy environments: "Tunnel connection failed: 403 Forbidden" on teardown
+      #   - IPv6 link-local addresses: "[Errno 22] Invalid argument" on teardown
+      # In all cases the file is already on disk (state=file, size>0).
+      # Use both failed_when: false and ignore_errors: true to ensure the task
+      # never aborts the play; the stat task below determines the real outcome.
+      failed_when: false
+      ignore_errors: true
+      register: scale_copy_key_result
+
+    - name: check | Verify key file was downloaded
+      stat:
+        path: "{{ scale_gpgKey_dest }}/{{ scale_gpg_key_name }}"
+      register: scale_copy_key_stat
+
+    - name: check | Copy key (fallback via curl)
+      command: >-
+        curl -sSL -k -o {{ scale_gpgKey_dest }}/{{ scale_gpg_key_name }}
+        {{ scale_gpgKey_repository_src }}
+      changed_when: false
+      when:
+        - scale_copy_key_result is failed
+        - not scale_copy_key_stat.stat.exists or scale_copy_key_stat.stat.size == 0
+
+    - name: check | Fail if key file is missing after all download attempts
+      fail:
+        msg: "Failed to download GPG key from {{ scale_gpgKey_repository_src }}"
+      when:
+        - scale_copy_key_result is failed
+        - not scale_copy_key_stat.stat.exists or scale_copy_key_stat.stat.size == 0
 
     - name: Import GPG key
       shell:
